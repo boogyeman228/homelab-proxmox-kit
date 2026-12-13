@@ -1,18 +1,36 @@
 # copy to /etc/home-alert.conf, chmod 600, owner root
 TG_TOKEN=123456:replace-with-your-bot-token
 TG_CHAT=123456789
-# container IDs and addresses used by the watchdog
+# language of the bot and the reports: en or ru
+HOME_LANG=en
+
+# containers and addresses (the watchdog, self-heal, reports and updates read them)
 ADGUARD_CT=111
 ADGUARD_IP=192.168.1.11
 MONITOR_CT=112
 MONITOR_IP=192.168.1.12
 ROUTER_IP=192.168.1.1
-# language of the bot and the reports: en or ru
-HOME_LANG=en
-# Optional, for /wake: the PC to wake with Wake-on-LAN (its MAC and current IP)
-#PC_MAC=aa:bb:cc:dd:ee:ff
+HOST_IP=192.168.1.10
+LAN_CIDR=192.168.1.0/24
+# your other containers that must always run (watched, restarted by self-heal, firewall-checked, updated), e.g. "113 114"
+EXTRA_CTS=""
+# CPU temperature alert, °C
+#TEMP_MAX=90
+# Optional: a USB drive with a second copy of the backups (a Proxmox backup job writes to $USB_MNT/dump)
+#USB_MNT=/mnt/usb-backup
+
+# Optional, for /pc, /wake, /parsec, /pcreboot: your PC (see pc-remote/)
 #PC_IP=192.168.1.50
+#PC_MAC=aa:bb:cc:dd:ee:ff
+#PC_SSH_USER=pc
+
 # AdGuard API login for /ads and /check (a second AdGuard user, see docs/setup.md). Optional.
 ADGUARD_URL=http://192.168.1.11
 ADGUARD_USER=homebot
 ADGUARD_PASS=change-me
+
+# Optional, home-blocklist.sh: rate-limit new connections to a forwarded torrent port
+#TORRENT_IP=192.168.1.20
+#TORRENT_PORT=51413
+# Optional, home-security.sh: ports the host may listen on (others are reported)
+#EXPECTED_PORTS="22 8006 3128 9100 41641"

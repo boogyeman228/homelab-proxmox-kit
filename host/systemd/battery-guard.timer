@@ -1,9 +1,7 @@
 [Unit]
-Description=Check battery every 2 minutes
-
+Description=Check battery every 2 minutes (second :50)
 [Timer]
-OnBootSec=5min
-OnUnitActiveSec=2min
-
+OnCalendar=*-*-* *:00/2:50
+AccuracySec=1s
 [Install]
 WantedBy=timers.target

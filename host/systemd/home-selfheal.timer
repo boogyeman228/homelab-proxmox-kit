@@ -1,0 +1,7 @@
+[Unit]
+Description=Run home self-heal every minute (second :05)
+[Timer]
+OnCalendar=*-*-* *:*:05
+AccuracySec=1s
+[Install]
+WantedBy=timers.target

@@ -45,4 +45,3 @@ filtering:
     - {domain: status.home,  answer: 192.168.1.12, enabled: true}
     - {domain: grafana.home, answer: 192.168.1.12, enabled: true}
     - {domain: speed.home,   answer: 192.168.1.12, enabled: true}
-    - {domain: memos.home,   answer: 192.168.1.12, enabled: true}

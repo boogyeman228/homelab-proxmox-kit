@@ -1,10 +1,7 @@
 [Unit]
-Description=Report power state to Uptime Kuma every minute
-
+Description=Report power state to Uptime Kuma every minute (second :35)
 [Timer]
-OnBootSec=90
-OnUnitActiveSec=60
+OnCalendar=*-*-* *:*:35
 AccuracySec=1s
-
 [Install]
 WantedBy=timers.target

@@ -1,0 +1,8 @@
+[Unit]
+Description=Re-check ts-lan-snat rule
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+Unit=ts-lan-snat-check.service
+[Install]
+WantedBy=timers.target

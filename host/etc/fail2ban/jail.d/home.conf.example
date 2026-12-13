@@ -1,0 +1,18 @@
+# copy to /etc/fail2ban/jail.d/home.conf (apt install fail2ban first), then: systemctl restart fail2ban
+# Your own LAN and Tailscale are never banned. Unban from Telegram: /unban <ip>
+[DEFAULT]
+backend = systemd
+ignoreip = 127.0.0.1/8 192.168.1.0/24 100.64.0.0/10
+bantime = 1h
+findtime = 10m
+maxretry = 5
+action = %(action_)s
+         home-telegram
+
+[sshd]
+enabled = true
+
+[proxmox]
+enabled = true
+port = https,http,8006
+filter = proxmox

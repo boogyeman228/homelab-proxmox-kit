@@ -12,6 +12,14 @@ CONSERVATION=/sys/bus/platform/drivers/ideapad_acpi/VPC2004:00/conservation_mode
 CHARGE_MAX=80; CHARGE_MIN=75; [ -r /etc/default/battery-limit ] && . /etc/default/battery-limit
 
 L() { if [ "$HOME_LANG" = ru ]; then printf '%s' "$1"; else printf '%s' "$2"; fi; }  # L "русский" "english"
+USB_MNT=${USB_MNT:-}   # optional second copy of the backups (a USB drive mounted there, with a dump/ folder)
+ALL_CTS="$ADGUARD_CT $MONITOR_CT $EXTRA_CTS"   # EXTRA_CTS: your other containers (see home-alert.conf)
+ctname() {  # the container's host name from Proxmox
+  case "$1" in
+    "$ADGUARD_CT") printf AdGuard ;; "$MONITOR_CT") L "Мониторинг" "Monitoring" ;;
+    *) pct config "$1" 2>/dev/null | sed -n 's/^hostname: //p' | grep . || printf CT ;;
+  esac
+}
 yes_no() { "$@" >/dev/null 2>&1 && printf '✓' || printf '✗'; }
 
 ag() {  # ag /control/... -> JSON from the AdGuard API (fails when no service user is configured)
@@ -41,9 +49,12 @@ label() {
     disk_root) L "диск сервера заполнен" "root disk full" ;;
     disk_lvm) L "хранилище контейнеров заполнено" "container storage full" ;;
     disk_monitor) L "диск контейнера мониторинга заполнен" "monitor container disk full" ;;
+    disk_ct*) L "диск контейнера ${1#disk_ct} ($(ctname "${1#disk_ct}")) заполнен" "disk of container ${1#disk_ct} ($(ctname "${1#disk_ct}")) full" ;;
+    backup_ct*) L "бэкап контейнера ${1#backup_ct} устарел" "backup of container ${1#backup_ct} is stale" ;;
     temp) L "перегрев процессора" "CPU overheating" ;;
     mem) L "мало памяти" "low memory" ;;
-    ct*) L "контейнер ${1#ct} не запущен" "container ${1#ct} is down" ;;
+    ct*) L "контейнер ${1#ct} ($(ctname "${1#ct}")) не запущен" "container ${1#ct} ($(ctname "${1#ct}")) is down" ;;
+    usb) L "копия бэкапов на USB-диске" "backup copy on the USB drive" ;;
     docker) L "сервисы Docker" "Docker services" ;;
     kuma) L "Uptime Kuma не отвечает" "Uptime Kuma is down" ;;
     grafana) L "Grafana не отвечает" "Grafana is down" ;;
@@ -52,6 +63,7 @@ label() {
     tailscale) L "Tailscale не работает" "Tailscale is down" ;;
     backup) L "бэкапы устарели" "backups are stale" ;;
     bot) L "Telegram-бот" "Telegram bot" ;;
+    security) L "защита ослаблена (подробно: /security)" "protection weakened (details: /security)" ;;
     *) printf '%s' "$1" ;;
   esac
 }
@@ -92,29 +104,46 @@ battery_text() {
   esac
   echo "🔋 $(L Заряд Charge): ${cap}% ($stw)$(time_left)"
   echo "🔌 $(L Зарядка Charger): $([ "$ac" = 1 ] && L "подключена" "connected" || L "ОТКЛЮЧЕНА" "NOT connected")"
-  awk -v p="$pw" -v l="$(L "Потребление" "Power draw")" 'BEGIN { printf "⚡ %s: %.1f W\n", l, p / 1000000 }'
+  awk -v p="$pw" -v l="$(L "Расход батареи" "Battery power")" -v w="$(L "Вт" "W")" 'BEGIN { if (p > 500000) printf "⚡ %s: %.1f %s\n", l, p / 1000000, w }'
   awk -v f="$full" -v d="$design" -v l="$(L "Здоровье батареи" "Battery health")" -v t="$(L "от начальной ёмкости" "of original capacity")" 'BEGIN { printf "❤️ %s: %.0f%% %s\n", l, f / d * 100, t }'
   echo "🔁 $(L "Циклов зарядки" "Charge cycles"): $cyc"
   echo "🎯 $(L "Лимит зарядки" "Charge limit"): ${CHARGE_MAX}% ($(L "подзарядка с" "recharge from") ${CHARGE_MIN}%)"
-  echo "⏻ $(L "Автовыключение на батарее" "Auto-shutdown on battery"): 10% ($(systemctl is-active battery-guard.timer))"
+  echo "⏻ $(L "Автовыключение на батарее при" "Auto-shutdown on battery at") 10%: $(systemctl is-active -q battery-guard.timer && L "включено" "on" || L "ВЫКЛЮЧЕНО" "OFF")"
 }
 
 # --- system and services
+fan_note() {  # " · fan standard" (written by home-fan.service, Lenovo laptops)
+  [ -r /run/home-fan ] || return 0
+  if [ "$(cat /run/home-fan)" = max ]; then echo " · $(L "вентилятор на максимуме" "fan at maximum")"; else echo " · $(L "вентилятор обычный" "fan standard")"; fi
+}
+speed_line() {  # the last internet speed test (Speedtest Tracker in the monitor container); week: also the slowest of 7 days
+  local last low
+  last=$(pct exec "$MONITOR_CT" -- sqlite3 /opt/stack/speedtest/database.sqlite "select round(download*8/1e6)||'|'||round(upload*8/1e6)||'|'||round(ping)||'|'||strftime('%d.%m %H:%M',created_at,'localtime') from results where status='completed' order by id desc limit 1" 2>/dev/null)
+  [ -n "$last" ] || return 0
+  IFS='|' read -r d u p t <<< "$last"
+  echo "🌐 $(L Интернет Internet): ${d%.0} ↓ / ${u%.0} ↑ $(L Мбит/с Mbit/s), $(L пинг ping) ${p%.0} $(L мс ms) ($(L замер test) $t)"
+  if [ "$1" = week ]; then
+    low=$(pct exec "$MONITOR_CT" -- sqlite3 /opt/stack/speedtest/database.sqlite "select round(min(download)*8/1e6) from results where status='completed' and created_at > datetime('now','-7 days')" 2>/dev/null)
+    [ -n "$low" ] && echo "   $(L "самый медленный замер за неделю" "slowest test this week"): ${low%.0} ↓"
+  fi
+}
 system_text() {
   local mt ma
   mt=$(awk '/MemTotal/ {printf "%.1f", $2 / 1048576}' /proc/meminfo); ma=$(awk '/MemAvailable/ {printf "%.1f", $2 / 1048576}' /proc/meminfo)
   echo "⏱ $(L Работает Uptime): $(uptime_h)"
   echo "⚙️ $(L Нагрузка Load): $(cut -d' ' -f1-3 /proc/loadavg)"
-  echo "🌡 $(L Процессор CPU): $(tmax)°C"
+  echo "🌡 $(L Процессор CPU): $(tmax)°C$(fan_note)"
   echo "🧠 $(L Память Memory): $(L "свободно ${ma} из ${mt} ГБ" "${ma} of ${mt} GB free")"
-  echo "💽 $(L Диски Disks): / $(disk_used /)% · local-lvm $(lvm_used)% · $(L мониторинг monitor) $(ct_disk)%"
+  echo "💽 $(L "Занято на дисках" "Disk use"): $(L система system) $(disk_used /)% · $(L контейнеры containers) $(lvm_used)% · $(L мониторинг monitor) $(ct_disk)%"
 }
 services_text() {
-  local run n unh kc gc ts
-  echo "🧩 $(L Контейнеры Containers): AdGuard $(yes_no ct_up "$ADGUARD_CT") · $(L Мониторинг Monitor) $(yes_no ct_up "$MONITOR_CT")"
+  local run n unh all kc gc ts id line=""
+  for id in $ALL_CTS; do line="$line$([ -n "$line" ] && echo ' · ')$(ctname "$id") $(yes_no ct_up "$id")"; done
+  echo "🧩 $(L Контейнеры Containers): $line"
   run=$(pct exec "$MONITOR_CT" -- docker ps --format '{{.Names}} {{.Status}}' 2>/dev/null)
   n=$(grep -c . <<<"$run"); unh=$(grep -c unhealthy <<<"$run")
-  echo "🐳 Docker: $(L "работает $n из 5, с ошибками $unh" "$n of 5 running, $unh unhealthy")"
+  all=$(pct exec "$MONITOR_CT" -- docker ps -aq 2>/dev/null | grep -c .)
+  echo "🐳 Docker: $(L "работает $n из $all, с ошибками $unh" "$n of $all running, $unh unhealthy")"
   kc=$(http_code status.home /); gc=$(http_code grafana.home /api/health)
   echo "📈 Uptime Kuma $([[ $kc =~ ^(200|302)$ ]] && echo ✓ || echo ✗) · Grafana $([ "$gc" = 200 ] && echo ✓ || echo ✗)"
   ts=$(tailscale status --json 2>/dev/null | jq -r .BackendState 2>/dev/null)
@@ -154,7 +183,7 @@ ads_text() {
   echo "🔝 $(L "Чаще всего блокируется" "Most blocked"):"; top_blocked
 }
 check_text() {
-  local d=${1,,} r reason rule fid fname ans
+  local d=${1,,} r reason rule fid fname ans why
   d=${d#*://}; d=${d%%/*}
   [[ $d =~ ^[a-z0-9]([a-z0-9._-]{0,251}[a-z0-9])?$ ]] || { L "Пример: /check doubleclick.net" "Example: /check doubleclick.net"; echo; return; }
   r=$(ag "/control/filtering/check_host?name=$d") || { L "AdGuard API недоступен" "AdGuard API unavailable"; echo; return; }
@@ -164,7 +193,15 @@ check_text() {
   case "$reason" in
     NotFilteredNotFound) echo "✅ $d — $(L "не заблокирован" "not blocked")" ;;
     NotFilteredWhiteList) echo "✅ $d — $(L "разрешён правилом" "allowed by a rule")" ;;
-    Filtered*) echo "🚫 $d — $(L "ЗАБЛОКИРОВАН" "BLOCKED") ($reason)" ;;
+    Filtered*)
+      case "$reason" in
+        FilteredBlackList) why=$(L "есть в списке блокировки" "on a blocklist") ;;
+        FilteredSafeBrowsing) why=$(L "опасный сайт" "dangerous site") ;;
+        FilteredParental) why=$(L "сайт для взрослых" "adult site") ;;
+        FilteredBlockedService) why=$(L "сервис выключен в AdGuard" "service blocked in AdGuard") ;;
+        *) why=$reason ;;
+      esac
+      echo "🚫 $d — $(L "ЗАБЛОКИРОВАН" "BLOCKED"): $why" ;;
     *) echo "ℹ️ $d — $reason" ;;
   esac
   [ -n "$rule" ] && echo "$(L Правило Rule): $rule"
@@ -172,57 +209,100 @@ check_text() {
   echo "$(L "Ответ AdGuard" "AdGuard answer"): ${ans:-—}"
 }
 
-# --- backups
+# --- backups: the newest dump of each container on the server and on the optional USB drive
+newest_dump() { ls -t "$1"/vzdump-lxc-"$2"-*.zst 2>/dev/null | head -1; }   # newest_dump <folder> <container id>
+days_old() { echo $(( ($(date +%s) - $(stat -c %Y "$1")) / 86400 )); }
+dump_date() { date -d @"$(stat -c %Y "$1")" '+%d.%m'; }
 backup_text() {
-  local list f
-  list=$(ls -t /var/lib/vz/dump/*.zst 2>/dev/null | head -6)
-  [ -n "$list" ] || { echo "💾 $(L "Бэкапов пока нет (по расписанию: воскресенье 03:30)" "No backups yet (scheduled: Sunday 03:30)")"; return; }
-  echo "💾 $(L "Последние бэкапы" "Latest backups"):"
-  while read -r f; do
-    echo "  CT $(basename "$f" | sed -E 's/^vzdump-lxc-([0-9]+)-.*/\1/') · $(date -d @"$(stat -c %Y "$f")" '+%d.%m %H:%M') · $(du -h "$f" | cut -f1)"
-  done <<<"$list"
+  local id f u line none; none=$(L "нет" "none")
+  echo "💾 $(L "Бэкапы (по расписанию: воскресенье 03:30)" "Backups (scheduled: Sunday 03:30)")"
+  [ -n "$USB_MNT" ] && ! mountpoint -q "$USB_MNT" && echo "⚠️ $(L "USB-диск для копий не подключён" "The backup USB drive is not mounted")"
+  for id in $(pct list 2>/dev/null | awk 'NR>1 {print $1}'); do
+    f=$(newest_dump /var/lib/vz/dump "$id")
+    line="• $(ctname "$id") ($id): $(L сервер server) "
+    if [ -n "$f" ]; then line="$line$(dump_date "$f"), $(du -h "$f" | cut -f1)"; else line="$line$none"; fi
+    if [ -n "$USB_MNT" ]; then
+      u=$(newest_dump "$USB_MNT/dump" "$id"); line="$line · USB "
+      if [ -n "$u" ]; then line="$line$(dump_date "$u")"; else line="$line$none"; fi
+    fi
+    echo "$line"
+  done
 }
 backup_short() {
-  local new; new=$(ls -t /var/lib/vz/dump/*.zst 2>/dev/null | head -1)
-  if [ -n "$new" ]; then echo "💾 $(L "Бэкап" "Backup"): $(( ($(date +%s) - $(stat -c %Y "$new")) / 86400 )) $(L "дн. назад" "days ago")"
-  else echo "💾 $(L "Бэкап: пока нет" "Backup: none yet")"; fi
+  local new usb text
+  new=$(ls -t /var/lib/vz/dump/*.zst 2>/dev/null | head -1)
+  if [ -n "$new" ]; then text="💾 $(L "Бэкап" "Backup"): $(days_old "$new") $(L "дн. назад" "days ago")"
+  else text="💾 $(L "Бэкап: пока нет" "Backup: none yet")"; fi
+  if [ -z "$USB_MNT" ]; then :
+  elif ! mountpoint -q "$USB_MNT"; then text="$text · ⚠️ $(L "USB-диск не подключён" "USB drive not mounted")"
+  else
+    usb=$(ls -t "$USB_MNT"/dump/*.zst 2>/dev/null | head -1)
+    [ -n "$usb" ] && text="$text · USB $(days_old "$usb") $(L "дн." "d")"
+  fi
+  echo "$text"
 }
 
 # --- composed reports
 help_text() {
   if [ "$HOME_LANG" = ru ]; then cat <<'EOF'
-🤖 Команды:
-/status — общая сводка
-/battery — батарея подробно
+🤖 Что я умею
+
+📊 Состояние сервера
+/status — всё главное одним сообщением
 /system — нагрузка, память, диски, температура
 /services — контейнеры, сервисы, сеть
-/ads — статистика блокировки рекламы
-/check сайт — заблокирован ли сайт и каким списком
-/backup — последние бэкапы
-/report — недельный отчёт сейчас
-/charge 80 — лимит зарядки батареи
-/fan — профиль охлаждения (quiet, balanced, performance)
-/wake — включить ПК по сети (Wake-on-LAN)
-/pc — ПК выключен, спит или работает
+/battery — батарея
+/backup — бэкапы на сервере (и на USB-диске)
+/report — недельный отчёт прямо сейчас
 
-Сам пишу: сразу при проблемах, кратко каждый день в 09:00, по воскресеньям недельный отчёт.
+🛡 Защита и реклама
+/security — сетевой экран, блокировки, обновления
+/unban адрес — снять блокировку, если сами ошиблись паролем
+/ads — сколько рекламы заблокировано
+/check сайт — заблокирован ли сайт и каким списком
+
+⚙️ Настройки сервера
+/charge 80 — лимит зарядки батареи
+/fan — режим процессора и вентилятора: quiet, balanced, performance
+/updates — проверить обновления, /updates yes — поставить совместимые
+
+💻 Мой ПК
+/pc — включён он или спит
+/wake — включить ПК по сети (Wake-on-LAN, нужен кабель)
+/parsec — перезапустить Parsec (по SSH, см. pc-remote/)
+/pcreboot yes — перезагрузить ПК
+
+Сам пишу сразу при проблеме, коротко каждый день в 09:00 и подробно по воскресеньям.
 EOF
   else cat <<'EOF'
-🤖 Commands:
-/status — overall summary
-/battery — battery details
+🤖 What I can do
+
+📊 Server
+/status — the main things in one message
 /system — load, memory, disks, temperature
 /services — containers, services, network
-/ads — ad-blocking statistics
-/check site — is a site blocked, and by which list
-/backup — latest backups
-/report — weekly report now
-/charge 80 — battery charge limit
-/fan — cooling profile (quiet, balanced, performance)
-/wake — wake the PC over the network (Wake-on-LAN)
-/pc — is the PC off, asleep or on
+/battery — battery
+/backup — backups on the server (and the USB drive)
+/report — the weekly report now
 
-Automatic: instantly on problems, a short report every day at 09:00, the weekly report on Sundays.
+🛡 Protection and ads
+/security — firewall, bans, updates
+/unban address — lift a ban if you mistyped the password yourself
+/ads — how much advertising was blocked
+/check site — is a site blocked, and by which list
+
+⚙️ Server settings
+/charge 80 — battery charge limit
+/fan — CPU mode: quiet, balanced, performance
+/updates — check for updates, /updates yes installs the compatible ones
+
+💻 My PC
+/pc — on or asleep
+/wake — wake the PC over the network (Wake-on-LAN, needs a cable)
+/parsec — restart Parsec (over SSH, see pc-remote/)
+/pcreboot yes — reboot the PC
+
+I write on my own when something breaks, briefly every day at 09:00 and in full on Sundays.
 EOF
   fi
 }
@@ -230,14 +310,15 @@ status_text() { verdict; power_short; system_text; services_text; ads_line today
 daily_text() {
   echo "☀️ $(L "Краткий отчёт" "Daily report"), $(date '+%d.%m')"
   verdict; power_short
-  echo "🖥 $(uptime_h) · CPU $(tmax)°C · $(L "диск" "disk") $(disk_used /)%"
-  ads_line yesterday; backup_short
+  echo "🖥 $(L "Работает" "Up") $(uptime_h) · $(L "процессор" "CPU") $(tmax)°C$(fan_note) · $(L "диск" "disk") $(disk_used /)%"
+  speed_line; ads_line yesterday; backup_short
 }
 weekly_text() {
   echo "📊 $(L "Недельный отчёт" "Weekly report"), $(date '+%d.%m')"
-  verdict; battery_text; system_text; ads_line week; top_blocked; backup_text
+  verdict; battery_text; system_text; speed_line week; ads_line week; top_blocked; backup_text
   echo "🔄 $(L "Обновлений Proxmox" "Pending Proxmox updates"): $(apt list --upgradable 2>/dev/null | grep -vc '^Listing')"
   echo "🧷 $(L "Устройств в Tailscale" "Tailscale devices"): $(tailscale status 2>/dev/null | wc -l)"
+  [ -x /usr/local/sbin/home-security.sh ] && /usr/local/sbin/home-security.sh summary
 }
 
 [[ ${BASH_SOURCE[0]} != "$0" ]] && return 0   # sourced by home-control.sh: only the functions are wanted
@@ -252,5 +333,6 @@ case "$1" in
   daily) daily_text ;;
   weekly) weekly_text ;;
   help) help_text ;;
-  *) echo "usage: $0 status|battery|system|services|ads|check <domain>|backup|daily|weekly|help" >&2; exit 1 ;;
+  security) /usr/local/sbin/home-security.sh text ;;
+  *) echo "usage: $0 status|battery|system|services|security|ads|check <domain>|backup|daily|weekly|help" >&2; exit 1 ;;
 esac

@@ -1,0 +1,8 @@
+[Unit]
+Description=Refresh the attacker list every 6 hours
+[Timer]
+OnBootSec=7min
+OnCalendar=*-*-* 00/6:41:27
+Persistent=true
+[Install]
+WantedBy=timers.target

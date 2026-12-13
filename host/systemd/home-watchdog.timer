@@ -1,10 +1,7 @@
 [Unit]
-Description=Run the home watchdog every 5 minutes
-
+Description=Run home watchdog every 5 minutes (second :12)
 [Timer]
-OnBootSec=3min
-OnUnitActiveSec=5min
-AccuracySec=10s
-
+OnCalendar=*-*-* *:00/5:12
+AccuracySec=1s
 [Install]
 WantedBy=timers.target

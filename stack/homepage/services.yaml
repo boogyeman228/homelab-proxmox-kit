@@ -49,9 +49,3 @@
         icon: speedtest-tracker.png
         ping: 1.1.1.1
 
-- Apps:
-    - Memos:
-        href: http://memos.home
-        description: Quick notes
-        icon: memos.svg
-        siteMonitor: http://memos:5230
