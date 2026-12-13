@@ -3,3 +3,5 @@
 IF=enx000000000000
 # PCI address of the USB controller the NIC sits on:  ls -l /sys/bus/usb/devices/  /  lspci | grep -i usb
 PCI=0000:00:14.0
+# Optional: a USB backup drive on the same controller, remounted after a reset (needs an /etc/fstab entry)
+#USB_MNT=/mnt/usb-backup

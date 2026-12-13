@@ -90,14 +90,6 @@ services:
       APPRISE_WORKER_COUNT: "1"
     mem_limit: 512m
 
-  # Quick private notes. Web: http://memos.home
-  memos:
-    image: ghcr.io/usememos/memos:26.10.0
-    restart: unless-stopped
-    volumes:
-      - ./memos:/var/opt/memos
-    mem_limit: 256m
-
 volumes:
   caddy-data:
   prom-data:

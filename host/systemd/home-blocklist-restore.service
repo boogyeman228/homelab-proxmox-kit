@@ -1,0 +1,9 @@
+[Unit]
+Description=Load the saved list of known attackers at boot
+After=network.target pve-firewall.service
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/home-blocklist.sh restore
+[Install]
+WantedBy=multi-user.target

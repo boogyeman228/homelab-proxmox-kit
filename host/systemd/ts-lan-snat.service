@@ -1,0 +1,12 @@
+[Unit]
+Description=SNAT Tailscale subnet traffic to LAN IP
+After=tailscaled.service pve-firewall.service network-online.target
+Wants=network-online.target
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStartPre=/bin/sleep 5
+ExecStart=/usr/local/sbin/ts-lan-snat.sh
+ExecStop=/usr/local/sbin/ts-lan-snat.sh off
+[Install]
+WantedBy=multi-user.target

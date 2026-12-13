@@ -1,0 +1,12 @@
+[Unit]
+Description=Fan by temperature: maximum from 75 °C, standard under 68 °C
+After=home-thermal.service
+
+[Service]
+ExecStart=/usr/local/sbin/home-fan.sh
+Restart=always
+RestartSec=10
+Nice=-5
+
+[Install]
+WantedBy=multi-user.target

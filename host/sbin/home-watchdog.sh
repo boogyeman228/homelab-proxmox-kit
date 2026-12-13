@@ -3,12 +3,12 @@
 # and sends a Telegram message only when a state changes (plus a reminder every 6 h while a
 # problem lasts). Independent from Uptime Kuma, so it still works if Kuma is the thing that broke.
 #
-# Config: /etc/home-alert.conf (TG_TOKEN, TG_CHAT, ADGUARD_CT, ADGUARD_IP, MONITOR_CT, MONITOR_IP)
+# Config: /etc/home-alert.conf (TG_TOKEN, TG_CHAT, ADGUARD_CT, ADGUARD_IP, MONITOR_CT, MONITOR_IP, EXTRA_CTS, USB_MNT)
 # Optional external dead-man switch: put a healthchecks.io-style ping URL in /etc/healthchecks-url
 STATE=/var/lib/home-watchdog
 mkdir -p "$STATE"
 . /etc/home-alert.conf || exit 1
-: "${ADGUARD_CT:=111}" "${ADGUARD_IP:=192.168.1.11}" "${MONITOR_CT:=112}" "${MONITOR_IP:=192.168.1.12}"
+: "${ADGUARD_CT:=111}" "${ADGUARD_IP:=192.168.1.11}" "${MONITOR_CT:=112}" "${MONITOR_IP:=192.168.1.12}" "${TEMP_MAX:=90}"
 NOW=$(date +%s)
 
 tg() {  # tg "text" -> 0 if Telegram accepted the message
@@ -54,15 +54,20 @@ T=$(lvs --noheadings -o data_percent pve/data 2>/dev/null | tr -d ' ' | cut -d. 
 if [ -n "$T" ]; then [ "$T" -ge 85 ] && check disk_lvm bad "Container storage (local-lvm) is ${T}% full" || check disk_lvm ok "container storage (${T}%)"; fi
 C=$(pct exec "$MONITOR_CT" -- df --output=pcent / 2>/dev/null | tail -1 | tr -dc 0-9)
 if [ -n "$C" ]; then [ "$C" -ge 85 ] && check disk_monitor bad "Disk of the monitor container is ${C}% full" || check disk_monitor ok "monitor container disk (${C}%)"; fi
+for id in $EXTRA_CTS; do
+  C=$(pct exec "$id" -- df --output=pcent / 2>/dev/null | tail -1 | tr -dc 0-9)
+  if [ -n "$C" ]; then [ "$C" -ge 85 ] && check disk_ct$id bad "Disk of container $id is ${C}% full" || check disk_ct$id ok "disk of container $id (${C}%)"; fi
+done
 
 # --- temperature, memory
 TMAX=0; for z in /sys/class/thermal/thermal_zone*/temp; do v=$(( $(cat "$z" 2>/dev/null || echo 0) / 1000 )); [ "$v" -gt "$TMAX" ] && TMAX=$v; done
-[ "$TMAX" -ge 85 ] && check temp bad "CPU is overheating: ${TMAX}°C" || check temp ok "temperature (${TMAX}°C)"
+# 90 °C by default: most laptop CPUs allow 100 °C, and 85 fired on a few seconds of turbo
+[ "$TMAX" -ge "$TEMP_MAX" ] && check temp bad "CPU is overheating: ${TMAX}°C" || check temp ok "temperature (${TMAX}°C)"
 MA=$(awk '/MemAvailable/ {print int($2/1024)}' /proc/meminfo)
 [ "${MA:-9999}" -lt 300 ] && check mem bad "Low memory: ${MA} MB available" || check mem ok "memory (${MA} MB available)"
 
 # --- containers and the monitoring stack
-for id in "$ADGUARD_CT" "$MONITOR_CT"; do
+for id in "$ADGUARD_CT" "$MONITOR_CT" $EXTRA_CTS; do
   if pct status "$id" 2>/dev/null | grep -q running; then check ct$id ok "container $id is running"; else check ct$id bad "Container $id is not running"; fi
 done
 if pct status "$MONITOR_CT" 2>/dev/null | grep -q running; then
@@ -83,11 +88,32 @@ TS=$(tailscale status --json 2>/dev/null | grep -o '"BackendState": *"[A-Za-z]*"
 [ "$TS" = Running ] && check tailscale ok "Tailscale" || check tailscale bad "Tailscale is not running (${TS:-no answer})"
 if systemctl is-active --quiet home-bot.service; then check bot ok "Telegram bot"; else check bot bad "Telegram bot (home-bot.service) is not running"; fi
 
-# --- backups: the newest dump must be younger than 9 days (grace period after install)
+# --- protection layers: host and container firewalls, fail2ban, SSH keys only, panel allow-list, blocklist
+#     (the same call refreshes the metrics for node_exporter's textfile collector)
+if [ -x /usr/local/sbin/home-security.sh ]; then
+  SEC=$(/usr/local/sbin/home-security.sh check | paste -sd, - | sed 's/,/, /g')
+  if [ -n "$SEC" ]; then check security bad "Protection weakened: ${SEC}. Details: /security"; else check security ok "all protection layers in place"; fi
+fi
+
+# --- backups: the newest dump of EACH container must be younger than 9 days (grace period after install)
+#     (checking only the newest file of any container hid a container whose backup kept failing)
 [ -f "$STATE/installed" ] || echo "$NOW" > "$STATE/installed"
-NEW=$(ls -t /var/lib/vz/dump/*.zst /var/lib/vz/dump/*.lzo /var/lib/vz/dump/*.gz 2>/dev/null | head -1)
-if [ -n "$NEW" ]; then AGE=$(( (NOW - $(stat -c %Y "$NEW")) / 86400 )); else AGE=$(( (NOW - $(cat "$STATE/installed")) / 86400 )); fi
-[ "$AGE" -ge 9 ] && check backup bad "Container backups are ${AGE} days old (should be weekly)" || check backup ok "backups are fresh"
+for id in $(pct list 2>/dev/null | awk 'NR>1 {print $1}'); do
+  NEW=$(ls -t /var/lib/vz/dump/vzdump-lxc-$id-*.tar.* 2>/dev/null | grep -v '\.log$' | head -1)
+  if [ -n "$NEW" ]; then AGE=$(( (NOW - $(stat -c %Y "$NEW")) / 86400 )); else AGE=$(( (NOW - $(cat "$STATE/installed")) / 86400 )); fi
+  [ "$AGE" -ge 9 ] && check backup_ct$id bad "Backup of container $id is ${AGE} days old (should be weekly)" || check backup_ct$id ok "backup of container $id is fresh"
+done
+
+# --- optional second copy of the backups on a USB drive (USB_MNT, with a Proxmox job writing to $USB_MNT/dump)
+if [ -n "$USB_MNT" ]; then
+  if mountpoint -q "$USB_MNT"; then
+    NEW=$(ls -t "$USB_MNT"/dump/vzdump-lxc-*.tar.* 2>/dev/null | grep -v '\.log$' | head -1)
+    AGE=0; [ -n "$NEW" ] && AGE=$(( (NOW - $(stat -c %Y "$NEW")) / 86400 ))
+    [ "$AGE" -ge 9 ] && check usb bad "Backup copy on the USB drive is ${AGE} days old (should be weekly)" || check usb ok "backup copy on the USB drive is fresh"
+  else
+    check usb bad "The backup USB drive is not mounted ($USB_MNT). Plug it in and run: mount $USB_MNT"
+  fi
+fi
 
 # --- external dead-man switch (optional)
 [ -s /etc/healthchecks-url ] && curl -fsS -m 10 "$(head -n1 /etc/healthchecks-url)" >/dev/null 2>&1

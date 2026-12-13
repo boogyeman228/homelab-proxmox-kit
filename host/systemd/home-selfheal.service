@@ -1,0 +1,8 @@
+[Unit]
+Description=Home server self-heal
+After=network-online.target pve-guests.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/home-selfheal.sh
+LogLevelMax=notice

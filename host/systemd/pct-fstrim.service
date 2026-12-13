@@ -1,0 +1,5 @@
+[Unit]
+Description=Trim the disks of all running containers (gives freed space back to the thin pool)
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/pct-fstrim-all.sh

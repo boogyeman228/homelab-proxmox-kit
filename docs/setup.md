@@ -32,10 +32,10 @@ DNS (`94.140.14.14`) as the secondary, so the network keeps working when the ser
 ## 4. Monitoring stack
 
 Copy `stack/` to `/opt/stack` in CT 112, copy `.env.example` to `.env` (fill it, `chmod 600 .env`) and run
-`docker compose up -d`. Create the data folders first: `mkdir -p speedtest memos && chown 1000:1000 speedtest`.
+`docker compose up -d`. Create the data folders first: `mkdir -p speedtest && chown 1000:1000 speedtest`.
 
 - Caddy answers on port 80 and routes by host name: `status.home` → Uptime Kuma, `grafana.home` → Grafana,
-  `speed.home` → Speedtest Tracker, `memos.home` → Memos, everything else → Homepage. Add the matching rewrites in AdGuard (see `adguard/filters.yaml`).
+  `speed.home` → Speedtest Tracker, everything else → Homepage. Add the matching rewrites in AdGuard (see `adguard/filters.yaml`).
 - Prometheus scrapes `node_exporter` on the host (port 9100). Install it with
   `apt install prometheus-node-exporter` and keep only the collectors you need.
 - Grafana loads the dashboard from `grafana/provisioning/dashboards/server.json`.
@@ -53,8 +53,9 @@ and set it as default.
 1. Create a bot with @BotFather and send it any message from your account.
 2. Put the token and your chat id into `/etc/home-alert.conf`.
 3. `bash host/proxmox-telegram-notify.sh` sends Proxmox notifications to the same chat.
-4. Commands: the `home-bot` service answers `/help`, `/status`, `/battery`, `/system`, `/services`, `/ads`,
-   `/check site`, `/backup`, `/report`, `/charge`, `/fan`, `/wake` and `/pc` in your chat only (other chats are ignored). It only makes outbound
+4. Commands: the `home-bot` service answers `/help`, `/status`, `/battery`, `/system`, `/services`, `/security`, `/ads`,
+   `/check site`, `/backup`, `/report`, `/updates`, `/charge`, `/fan`, `/unban`, `/wake`, `/pc`, `/parsec` and `/pcreboot`
+   in your chat only (other chats are ignored). It only makes outbound
    HTTPS requests, so no port needs to be open. `HOME_LANG=ru` in `/etc/home-alert.conf` switches the texts to Russian.
 5. For `/ads` and `/check` the bot needs the AdGuard API. AdGuard has no read-only role, so add a second user
    next to your own in `AdGuardHome.yaml` (stop the service first), put its bcrypt hash in the `password:` field and the
@@ -68,5 +69,18 @@ and set it as default.
 ## 6. Backups
 
 A weekly `vzdump` of all containers (Datacenter → Backup, Sunday 03:30, keep last 4, zstd). They land on the same disk
-as the system, so copy them somewhere else if the data matters. The watchdog alerts when the newest dump is older than
-9 days.
+as the system, so copy them somewhere else if the data matters: a USB drive added as a Proxmox directory storage with
+its own backup job works, set `USB_MNT` and the watchdog and `/backup` cover it too. The watchdog alerts when the newest
+dump of any container is older than 9 days.
+
+## 7. Protection
+
+`apt install fail2ban`, run `bash host/install.sh` again (it adds the jails and the Telegram action), turn on the Proxmox
+firewall for the datacenter, the host and each container, set `PasswordAuthentication no` for SSH and limit the panel
+with `ALLOW_FROM="127.0.0.1,192.168.1.0/24,100.64.0.0/10"` plus `DENY_FROM="all"` and `POLICY="allow"` in
+`/etc/default/pveproxy`. `/security` then shows every layer as ✓. The attacker blocklist is optional:
+`systemctl enable --now home-blocklist-restore.service home-blocklist.timer`.
+
+## 8. Your PC (optional)
+
+See [pc-remote/README.md](../pc-remote/README.md) for `/pc`, `/parsec` and `/pcreboot`.

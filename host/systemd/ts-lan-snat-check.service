@@ -1,0 +1,6 @@
+[Unit]
+Description=Re-check ts-lan-snat rule
+[Service]
+Type=oneshot
+LogLevelMax=notice
+ExecStart=/usr/local/sbin/ts-lan-snat.sh
